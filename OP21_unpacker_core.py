@@ -38,10 +38,9 @@ class NativeVFSUnpacker:
         if not os.path.isfile(fs_path):
             with open(fs_path, "w", encoding="cp1251") as f:
                 f.write(
-                    f"$fs_root$       = true| false| {app_dir}\\\n"
                     "$app_data_root$ = true| false| $fs_root$| userdata\\\n"
                     "$game_data$     = false| true| $fs_root$| gamedata\\\n"
-                    "$game_config$   = true| false| $game_data$| config\\\n"
+                    "$logs$ = true| false| $app_data_root$| logs\\\n"
                 )
 
         prev_cwd = os.getcwd()
