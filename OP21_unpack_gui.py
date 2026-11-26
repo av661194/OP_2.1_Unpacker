@@ -7,7 +7,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from op21_unpacker_core import NativeVFSUnpacker, get_app_dir
+from OP21_unpacker_core import NativeVFSUnpacker, get_app_dir
 
 
 class UnpackWindow(tk.Tk):
