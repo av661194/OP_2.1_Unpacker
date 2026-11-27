@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import fnmatch
 import os
@@ -124,21 +124,26 @@ class UnpackWindow(tk.Tk):
         ).start()
 
     def _worker(self, items, target_dir):
+        self.vfs.init_worker_thread()
+
         ok = 0
         last_err = ""
         for idx, e in enumerate(items, 1):
             try:
-                data = self.vfs.read_file(e)
                 rel = e["name"].replace("\\", os.sep).lstrip(os.sep)
                 full_out = os.path.join(target_dir, rel)
-                os.makedirs(os.path.dirname(full_out), exist_ok=True)
-                with open(full_out, "wb") as wf:
-                    wf.write(data)
+                self.vfs.extract_to_disk(e, full_out)
                 ok += 1
+                if ok % 500 == 0:
+                    self.vfs.compact_memory()
             except Exception as exc:
-                last_err = str(exc)
-            self.msg_q.put(("step", idx))
+                last_err = f"{e['name']}: {exc}"
+
+            if idx % 25 == 0 or idx == len(items):
+                self.msg_q.put(("step", idx))
+
         self.msg_q.put(("finish", (ok, len(items), target_dir, last_err)))
+
 
     def _check_queue(self):
         try:
@@ -149,7 +154,7 @@ class UnpackWindow(tk.Tk):
                 elif tag == "finish":
                     ok, total, folder, err = val
                     msg = f"Извлечено: {ok} из {total} -> {folder}"
-                    if ok == 0 and err:
+                    if err:
                         msg += f" | Ошибка: {err}"
                     self.info_var.set(msg)
                     self.btn_sel.configure(state="normal")
