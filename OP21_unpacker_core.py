@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 import ctypes, os, struct, sys
 
@@ -26,11 +26,15 @@ class NativeVFSUnpacker:
         va = ctypes.windll.kernel32.VirtualAlloc
         va.restype = ctypes.c_void_p
 
+        self._thunk_cache = {}
         def thunk(addr, args, res=None):
-            stub = b"\x58\x59\x50\xB8" + addr.to_bytes(4, "little") + b"\xFF\xE0"
-            mem = va(0, len(stub), 0x3000, 0x40)
-            ctypes.memmove(mem, stub, len(stub))
-            return ctypes.WINFUNCTYPE(res, ctypes.c_void_p, *args)(mem)
+            key = (addr, tuple(args), res)
+            if key not in self._thunk_cache:
+                stub = b"\x58\x59\x50\xB8" + addr.to_bytes(4, "little") + b"\xFF\xE0"
+                mem = va(0, len(stub), 0x3000, 0x40)
+                ctypes.memmove(mem, stub, len(stub))
+                self._thunk_cache[key] = ctypes.WINFUNCTYPE(res, ctypes.c_void_p, *args)(mem)
+            return self._thunk_cache[key]
 
         self._thunk = thunk
 
@@ -39,7 +43,7 @@ class NativeVFSUnpacker:
             with open(fs_path, "w", encoding="cp1251") as f:
                 f.write(
                     "$app_data_root$ = true| false| $fs_root$| userdata\\\n"
-                    "$game_data$     = false| true| $fs_root$| gamedata\\\n"
+                    "$game_data$ = false| true| $fs_root$| gamedata\\\n"
                     "$logs$ = true| false| $app_data_root$| logs\\\n"
                 )
 
@@ -180,3 +184,54 @@ class NativeVFSUnpacker:
         finally:
             r_h = ctypes.c_void_p(r_ptr)
             self._r_close(self.xr_fs, ctypes.byref(r_h))
+
+    def extract_to_disk(self, entry: dict, dst_path: str) -> None:
+        rel_b = entry["vfs_path"].encode("cp1251")
+        r_ptr = self._r_open(self.xr_fs, entry["tag"], rel_b)
+        if not r_ptr:
+            raise IOError(f"Ошибка открытия в VFS: {entry['name']}")
+        os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+        try:
+            sz = entry.get("real", 0) or max(0, ctypes.c_uint32.from_address(r_ptr + 48).value)
+            vtable = ctypes.c_uint32.from_address(r_ptr).value
+            read_fn = self._thunk(ctypes.c_uint32.from_address(vtable + 4).value, [ctypes.c_void_p, ctypes.c_int32])
+            buf = ctypes.create_string_buffer(min(max(sz, 1), 1048576))
+            with open(dst_path, "wb") as wf:
+                left = sz
+                while left > 0:
+                    step = min(left, 1048576)
+                    read_fn(r_ptr, buf, step)
+                    wf.write(memoryview(buf)[:step])
+                    left -= step
+        finally:
+            r_h = ctypes.c_void_p(r_ptr)
+            self._r_close(self.xr_fs, ctypes.byref(r_h))
+
+    def init_worker_thread(self) -> None:
+        """Регистрирует текущий фоновый поток в подсистеме памяти xrCore.dll."""
+        if hasattr(self.dll, "?_initialize_cpu_thread@@YAXXZ"):
+            fn = ctypes.CFUNCTYPE(None)(
+                ctypes.cast(
+                    getattr(self.dll, "?_initialize_cpu_thread@@YAXXZ"),
+                    ctypes.c_void_p,
+                ).value
+            )
+            fn()
+
+    def compact_memory(self) -> None:
+        """Вызывает xrMemory::mem_compact() для предотвращения фрагментации кучи."""
+        if hasattr(self.dll, "?Memory@@3VxrMemory@@A") and hasattr(
+            self.dll, "?mem_compact@xrMemory@@QAEXXZ"
+        ):
+            mem_obj = ctypes.cast(
+                getattr(self.dll, "?Memory@@3VxrMemory@@A"), ctypes.c_void_p
+            ).value
+            compact_fn = self._thunk(
+                ctypes.cast(
+                    getattr(self.dll, "?mem_compact@xrMemory@@QAEXXZ"),
+                    ctypes.c_void_p,
+                ).value,
+                [],
+            )
+            compact_fn(mem_obj)
+
